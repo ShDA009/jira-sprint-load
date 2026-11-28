@@ -77,6 +77,19 @@ test('active uses Remaining Estimate including zero and does not infer from work
   assert.deepEqual([untracked.known, untracked.missing, untracked.items.length], [0, 3, 3])
 })
 
+test('future carries use Original Estimate without tracking and keep unknown history and zero', () => {
+  const issues = [task('I-1', {priorSprint: true, original: 5 * 3600, remaining: null}),
+    task('I-2', {priorSprint: true, original: 0, remaining: 3 * 3600}),
+    task('I-3', {priorSprint: true, original: null, remaining: null}),
+    task('I-4', {priorSprint: null})]
+  const untracked = calculate(sprint, issues, {...settings, team: [member], remaining: 'untracked'}).members[0]
+  assert.deepEqual([untracked.known, untracked.missing, untracked.items.map(item => item.hours)],
+    [5, 2, [5, 0, null, null]])
+  const tracked = calculate(sprint, issues, {...settings, team: [member]}).members[0]
+  assert.deepEqual([tracked.known, tracked.missing, tracked.items.map(item => item.hours)],
+    [8, 2, [5, 3, null, null]])
+})
+
 test('configurable inclusion follows where estimates are recorded', () => {
   const issues = [task('I-1', {hasSubtasks: true}), task('I-2', {subtask: true})]
   for (const [subtasks, included] of [['parents', ['I-1']], ['leaves', ['I-2']], ['all', ['I-1', 'I-2']]]) {

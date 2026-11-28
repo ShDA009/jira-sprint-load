@@ -11,7 +11,7 @@ function isDate(value) {
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value
 }
 
-function cleanTeam(team) {
+function cleanTeam(team, rejectPaddedIds = false) {
   if (!Array.isArray(team)) throw new Error('В файле отсутствует список участников.')
   const ids = new Set()
   return team.map((member, index) => {
@@ -21,6 +21,9 @@ function cleanTeam(team) {
         !week.every(value => isNumberInRange(value, 24)) || !isNumberInRange(share, 100) ||
         !Array.isArray(absences)) {
       throw new Error('Проверьте имя, идентификатор и рабочий график участника №' + (index + 1) + '.')
+    }
+    if (rejectPaddedIds && id !== id.trim()) {
+      throw new Error('Идентификатор Jira не должен начинаться или заканчиваться пробелом.')
     }
     if (ids.has(id)) throw new Error('В списке повторяется идентификатор Jira «' + id + '».')
     ids.add(id)
@@ -52,5 +55,5 @@ export function importTeam(contents, base) {
   if (file.jira !== base) {
     throw new Error('Файл экспортирован из другой Jira. Выберите файл для текущего подключения.')
   }
-  return cleanTeam(file.team)
+  return cleanTeam(file.team, true)
 }

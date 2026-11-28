@@ -14,6 +14,14 @@ test('keeps the team across export and import and excludes other settings', () =
   assert.throws(() => importTeam(contents, 'https://jira.other.example'), /другой Jira/)
 })
 
+test('rejects padded Jira IDs on import but exports the saved roster unchanged', () => {
+  const valid = JSON.parse(exportTeam(jira, [member]))
+  const padded = {...member, id: ' u:1 '}
+  assert.throws(() => importTeam(JSON.stringify({...valid, team: [padded]}), jira), /пробел/)
+  assert.deepEqual(importTeam(JSON.stringify({...valid, team: [member]}), jira), [member])
+  assert.equal(JSON.parse(exportTeam(jira, [padded])).team[0].id, ' u:1 ')
+})
+
 test('rejects invalid file formats and team records', () => {
   const valid = JSON.parse(exportTeam(jira, [member]))
   const read = entries => importTeam(JSON.stringify({...valid, team: entries}), jira)

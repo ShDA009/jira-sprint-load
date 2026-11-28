@@ -107,7 +107,6 @@ function estimate(issue, sprint, policy) {
   if (sprint.state === 'active') return policy === 'tracked' ? issue.remaining : null
   if (issue.priorSprint === null) return null
   if (issue.priorSprint && policy === 'tracked' && issue.remaining !== null) return issue.remaining
-  if (issue.priorSprint && policy !== 'tracked') return null
   return issue.original
 }
 
