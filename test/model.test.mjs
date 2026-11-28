@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {Jira} from '../jira-sprint-load/jira.mjs'
+import {Jira, removePermission} from '../jira-sprint-load/jira.mjs'
 import {calculate, capacity, defaultSettings, normalizeIssue, periodFor} from '../jira-sprint-load/model.mjs'
 
 const settings = {...defaultSettings(), zone: 'UTC', subtasks: 'parents'}
@@ -132,5 +132,118 @@ test('Data Center rejects a second incomplete read', async () => {
     await assert.rejects(jira.pages('/rest/agile/1.0/board/17/sprint/1/issue', 'issues'),
       /Jira не вернула все страницы/)
     assert.deepEqual(reads, [0, 2, 0, 2])
+  }
+})
+
+const dcIssue = key => ({id: key, key, fields: {
+  summary: key, assignee: null, status: {statusCategory: {key: 'indeterminate'}},
+  issuetype: {subtask: false}, subtasks: []
+}})
+const configurationPath = '/rest/agile/1.0/board/17/configuration'
+const issuePath = '/rest/agile/1.0/board/17/sprint/3/issue'
+
+test('Data Center applies the saved board filter to every issue page', async () => {
+  for (const filterId of [42, '42']) {
+    const jira = new Jira('https://jira.test', 1)
+    const calls = []
+    jira.get = async (path, query = {}) => {
+      calls.push({path, query})
+      if (path === configurationPath) return {id: 17, filter: {id: filterId}}
+      assert.equal(query.jql, 'filter = 42')
+      const startAt = query.startAt ?? 0
+      return startAt === 0
+        ? {startAt: 0, total: 2, issues: [dcIssue('A')]}
+        : {startAt: 1, total: 2, issues: [dcIssue('C')]}
+    }
+    const issues = await jira.issues(17, {id: 3}, null, false)
+    assert.deepEqual(issues.map(issue => issue.key), ['A', 'C'])
+    assert.equal(calls[0].path, configurationPath)
+    assert.ok(calls.slice(1).every(call => call.path === issuePath &&
+      call.query.jql === 'filter = 42'))
+  }
+})
+
+test('Data Center refuses to read issues without a usable board filter', async () => {
+  for (const configuration of [
+    {id: 17}, {id: 17, filter: {}}, {id: 17, filter: {id: ''}},
+    {id: 17, filter: {id: 'invalid'}}, {id: 17, filter: {id: {}}},
+    {id: 18, filter: {id: 42}}, {}
+  ]) {
+    const jira = new Jira('https://jira.test', 1)
+    let issueReads = 0
+    jira.get = async path => {
+      if (path === configurationPath) return configuration
+      issueReads++
+      return {startAt: 0, total: 0, issues: []}
+    }
+    await assert.rejects(jira.issues(17, {id: 3}, null, false), /фильтр|доск/i)
+    assert.equal(issueReads, 0)
+  }
+})
+
+test('Data Center propagates a rejected filtered JQL without falling back', async () => {
+  const jira = new Jira('https://jira.test', 1)
+  const calls = []
+  jira.get = async (path, query = {}) => {
+    calls.push({path, query})
+    if (path === configurationPath) return {id: 17, filter: {id: 42}}
+    throw new Error('Jira отклонила JQL')
+  }
+  await assert.rejects(jira.issues(17, {id: 3}, null, false), /отклонила JQL/)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].query.jql, 'filter = 42')
+})
+
+test('Cloud keeps the token route without a board filter request', async () => {
+  const jira = new Jira('https://jira.test', 1)
+  const calls = []
+  jira.get = async (path, query = {}) => {
+    calls.push({path, query})
+    return {isLast: true, issues: [dcIssue('A')]}
+  }
+  const issues = await jira.issues(17, {id: 3}, null, true)
+  assert.deepEqual(issues.map(issue => issue.key), ['A'])
+  assert.deepEqual(calls.map(call => call.path),
+    ['/rest/software/1.0/board/17/sprint/3/issue'])
+  assert.equal(calls[0].query.jql, undefined)
+})
+
+test('inspect does not make the unused myself request', async () => {
+  const jira = new Jira('https://jira.test', 1)
+  const paths = []
+  jira.get = async (path, query = {}) => {
+    paths.push(path)
+    if (path === '/rest/api/2/serverInfo') return {deploymentType: 'Server', version: '9'}
+    if (path === '/rest/api/2/field') return []
+    if (path === '/rest/agile/1.0/board') {
+      return {startAt: 0, total: 0, isLast: true, values: []}
+    }
+    throw new Error('Неожиданный запрос: ' + path)
+  }
+  await jira.inspect()
+  assert.ok(!paths.includes('/rest/api/2/myself'))
+})
+
+test('permission removal accepts false only when the permission is gone', async () => {
+  const original = globalThis.chrome
+  try {
+    globalThis.chrome = {permissions: {remove: async () => false, contains: async () => false}}
+    await removePermission('https://jira.test/*')
+
+    globalThis.chrome = {permissions: {remove: async () => false, contains: async () => true}}
+    await assert.rejects(removePermission('https://jira.test/*'), /не отозвал/)
+
+    globalThis.chrome = {permissions: {
+      remove: async () => { throw new Error('denied') }, contains: async () => true
+    }}
+    await assert.rejects(removePermission('https://jira.test/*'), /не отозвал/)
+
+    globalThis.chrome = {permissions: {
+      remove: async () => { throw new Error('denied') }, contains: async () => false
+    }}
+    await removePermission('https://jira.test/*')
+  } finally {
+    if (original) globalThis.chrome = original
+    else delete globalThis.chrome
   }
 })

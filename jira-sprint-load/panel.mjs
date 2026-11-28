@@ -7,6 +7,7 @@ const POLL_MS = 15_000
 const SAVE_DELAY_MS = 400
 const MAX_CACHE = 5
 const formatTime = new Intl.DateTimeFormat('ru', {dateStyle: 'short', timeStyle: 'medium'})
+const STORAGE_LOCK = 'jira-sprint-load:storage'
 
 let settings = defaultSettings()
 let windowId
@@ -23,8 +24,44 @@ let ready = false
 let revision = 0
 let saving = false
 
+function sameBoard(left, right) {
+  return Boolean(left && left.base === right.base && String(left.boardId) === String(right.boardId))
+}
+
+export function savedSnapshot(last, config) {
+  if (!sameBoard(last, config) ||
+      !Array.isArray(last.cache) || !Array.isArray(last.sprints)) return null
+  return {cache: last.cache, sprints: last.sprints, selected: String(last.selected ?? '')}
+}
+
+export function storeSnapshot(config, lastRead, isCurrent) {
+  return navigator.locks.request(STORAGE_LOCK, async () => {
+    const stored = await chrome.storage.local.get(['settings'])
+    if (!isCurrent() || !sameBoard(stored.settings, config)) return false
+    await chrome.storage.local.set({lastRead})
+    return true
+  })
+}
+
+export function storeSettings(opened, updated) {
+  return navigator.locks.request(STORAGE_LOCK, async () => {
+    const stored = await chrome.storage.local.get(['settings'])
+    if (JSON.stringify(stored.settings ?? defaultSettings()) !== JSON.stringify(opened)) {
+      throw new Error('Настройки изменились в другом окне. Откройте их заново.')
+    }
+    await chrome.storage.local.set(sameBoard(opened, updated)
+      ? {settings: updated} : {settings: updated, lastRead: null})
+  })
+}
+
 function snapshot() {
   return cache.find(item => item.id === selected)
+}
+
+function showWarning(message) {
+  const warning = $('warning')
+  warning.textContent = message
+  warning.hidden = !message
 }
 
 function applyStatus(message, stale = false) {
@@ -120,10 +157,11 @@ async function refresh() {
 
 async function load(expectedRevision) {
   const config = settings
+  const isCurrent = () => revision === expectedRevision
   showUpdating()
   try {
     const tab = await jiraTab(config.base, windowId, sourceTabId)
-    if (revision !== expectedRevision) return
+    if (!isCurrent()) return
     sourceTabId = tab.id
     // Polling is independent of the page observer.
     observe(tab.id, config.base).catch(() => {})
@@ -132,40 +170,33 @@ async function load(expectedRevision) {
     const available = visible
       .filter(item => ['active', 'future'].includes(item.state))
       .map(({id, name, state, startDate, endDate}) => ({id, name, state, startDate, endDate}))
-    if (revision !== expectedRevision) return
+    if (!isCurrent()) return
     const sprint = available.find(item => String(item.id) === selected) ??
       available.find(item => item.state === 'active') ?? available[0]
-    if (!sprint) {
-      sprints = available
-      selected = ''
-      cache = []
-      retryAt = 0
-      render()
-      applyStatus('На доске нет активных или будущих спринтов.')
-      await chrome.storage.local.remove('lastRead').catch(console.error)
-      return
-    }
-    const id = String(sprint.id)
-    const issues = await jira.issues(config.boardId, sprint, config.sprintField, config.cloud)
-    if (revision !== expectedRevision) return
+    const issues = sprint ? await jira.issues(config.boardId, sprint, config.sprintField, config.cloud) : []
+    if (!isCurrent()) return
+    const id = sprint ? String(sprint.id) : ''
     const at = Date.now()
+    const nextCache = sprint ? [{id, sprint, issues, at}, ...cache.filter(item => item.id !== id &&
+      available.some(option => String(option.id) === item.id))].slice(0, MAX_CACHE) : []
+    let storageNote = ''
+    try {
+      const lastRead = sprint ? {base: config.base, boardId: config.boardId,
+        cache: nextCache, sprints: available, selected: id} : null
+      if (!await storeSnapshot(config, lastRead, isCurrent)) return
+    } catch {
+      storageNote = ' · локальный кеш не сохранён.'
+    }
+    if (!isCurrent()) return
     retryAt = 0
-    cache = [{id, sprint, issues, at}, ...cache.filter(item => item.id !== id &&
-      available.some(option => String(option.id) === item.id))].slice(0, MAX_CACHE)
+    cache = nextCache
     selected = id
     sprints = available
     render()
-    applyStatus('Актуально на ' + formatTime.format(at))
-    try {
-      await chrome.storage.local.set({lastRead: {base: config.base, boardId: config.boardId,
-        cache, sprints, selected}})
-    } catch {
-      if (revision === expectedRevision) {
-        applyStatus('Актуально на ' + formatTime.format(at) + ' · локальный кеш не сохранён.')
-      }
-    }
+    applyStatus((sprint ? 'Актуально на ' + formatTime.format(at) :
+      'На доске нет активных или будущих спринтов.') + storageNote)
   } catch (error) {
-    if (revision !== expectedRevision) return
+    if (!isCurrent()) return
     if (error.status === 429) {
       retryAt = Date.now() + Math.max(error.retryAfter, POLL_MS)
       queued = false
@@ -177,34 +208,45 @@ async function load(expectedRevision) {
 }
 
 function installListeners() {
+  function applyStoredSettings(updated) {
+    if (!updated || JSON.stringify(updated) === JSON.stringify(settings)) return
+    const boardChanged = !sameBoard(settings, updated)
+    settings = updated
+    revision++
+    queued = false
+    if (boardChanged) {
+      cache = []
+      sprints = []
+      selected = ''
+      sourceTabId = undefined
+      retryAt = 0
+      showWarning('')
+    }
+    render()
+    if (settings.boardId) {
+      showUpdating()
+      requestRefresh()
+    } else {
+      applyStatus('')
+    }
+  }
+
   function settingsDialog() {
     if (!ready) return
-    openSettings(settings, windowId, async updated => {
-      const boardChanged = settings.boardId !== updated.boardId || settings.base !== updated.base
+    const opened = settings
+    openSettings(opened, windowId, async updated => {
+      showWarning('')
       saving = true
       queued = false
       revision++
       try {
-        await chrome.storage.local.set(boardChanged
-          ? {settings: updated, lastRead: null} : {settings: updated})
-      } catch (error) {
+        await storeSettings(opened, updated)
+        applyStoredSettings(updated)
+      } finally {
         saving = false
         requestRefresh()
-        throw error
       }
-      saving = false
-      settings = updated
-      if (boardChanged) {
-        cache = []
-        sprints = []
-        selected = ''
-        sourceTabId = undefined
-        retryAt = 0
-      }
-      render()
-      showUpdating()
-      requestRefresh()
-    })
+    }, showWarning)
   }
   $('settings').addEventListener('click', settingsDialog)
   $('configure').addEventListener('click', settingsDialog)
@@ -232,23 +274,25 @@ function installListeners() {
   chrome.tabs.onActivated.addListener(({windowId: id}) => {
     if (id === windowId) requestRefresh()
   })
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.settings) applyStoredSettings(changes.settings.newValue)
+  })
 }
 
 async function init() {
-  const [window, persisted] = await Promise.all([
-    chrome.windows.getCurrent(),
-    chrome.storage.local.get(['settings', 'lastRead'])
-  ])
-  windowId = window.id
-  settings = persisted.settings ?? settings
-  const last = persisted.lastRead
-  if (last?.base === settings.base && last.boardId === settings.boardId) {
-    cache = last.cache
-    sprints = last.sprints
-    selected = last.selected
-  }
-  ready = true
-  installListeners()
+  windowId = (await chrome.windows.getCurrent()).id
+  await navigator.locks.request(STORAGE_LOCK, async () => {
+    const persisted = await chrome.storage.local.get(['settings', 'lastRead'])
+    settings = persisted.settings ?? settings
+    const restored = savedSnapshot(persisted.lastRead, settings)
+    if (restored) {
+      cache = restored.cache
+      sprints = restored.sprints
+      selected = restored.selected
+    }
+    ready = true
+    installListeners()
+  })
   render()
   if (settings.boardId) {
     showUpdating()
@@ -256,7 +300,9 @@ async function init() {
   }
 }
 
-init().catch(error => {
-  $('dashboard').hidden = false
-  applyStatus('Не удалось открыть панель. ' + error.message, true)
-})
+if (globalThis.chrome?.windows) {
+  init().catch(error => {
+    $('dashboard').hidden = false
+    applyStatus('Не удалось открыть панель. ' + error.message, true)
+  })
+}

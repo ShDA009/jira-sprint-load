@@ -94,7 +94,7 @@ function chromeStub() {
   const tab = {id: 17, active: true, url: location.origin + '/jira/software/boards/17'}
   const ignoreEvent = {addListener() {}}
   Object.assign(chrome, {
-    storage: {local: {
+    storage: {onChanged: ignoreEvent, local: {
       async get(keys) {
         return Object.fromEntries(keys.map(key => [key, JSON.parse(localStorage.getItem(key))]))
       },

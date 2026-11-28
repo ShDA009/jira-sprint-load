@@ -7,6 +7,19 @@ export function permissionFor(base) {
   return url.protocol + '//' + url.hostname + '/*'
 }
 
+export async function removePermission(origin) {
+  let removed = false
+  try {
+    removed = await chrome.permissions.remove({origins: [origin]})
+  } catch {}
+  if (removed) return
+  let remains = true
+  try {
+    remains = await chrome.permissions.contains({origins: [origin]})
+  } catch {}
+  if (remains !== false) throw new Error('Chrome не отозвал доступ к ' + origin + '.')
+}
+
 // Executed in Jira's isolated world so the request uses the current Jira session.
 async function jiraGet(base, path) {
   const jira = new URL(base)
@@ -202,8 +215,7 @@ export class Jira {
     const [server, fields, boards] = await Promise.all([
       this.get('/rest/api/2/serverInfo'),
       this.get('/rest/api/2/field'),
-      this.pages('/rest/agile/1.0/board', 'values', {type: 'scrum'}),
-      this.get('/rest/api/2/myself')
+      this.pages('/rest/agile/1.0/board', 'values', {type: 'scrum'})
     ])
     if (!Array.isArray(fields) || !server?.deploymentType) {
       throw new Error('Не удалось определить версию Jira и список полей.')
@@ -232,12 +244,29 @@ export class Jira {
     }
   }
 
+  async boardFilter(boardId) {
+    const config = await this.get('/rest/agile/1.0/board/' + boardId + '/configuration')
+    if (config?.id == null || String(config.id) !== String(boardId)) {
+      throw new Error('Конфигурация Jira не относится к выбранной доске.')
+    }
+    const id = config.filter?.id
+    const filterId = typeof id === 'string' || typeof id === 'number' ? String(id) : ''
+    if (!/^[1-9]\d*$/.test(filterId)) {
+      throw new Error('У сохранённой доски Jira нет фильтра. Задачи без ограничения не читаются.')
+    }
+    return filterId
+  }
+
   async issues(boardId, sprint, sprintField, cloud) {
     const fields = ['summary', 'assignee', 'status', 'issuetype', 'subtasks',
       'timeoriginalestimate', 'timeestimate', 'timetracking', 'closedSprints', sprintField]
+    const filterId = cloud ? null : await this.boardFilter(boardId)
     const issues = await this.pages(
       (cloud ? '/rest/software' : '/rest/agile') + '/1.0/board/' + boardId + '/sprint/' + sprint.id + '/issue',
-      'issues', {fields: fields.filter(Boolean).join(',')}, cloud
+      'issues', {
+        fields: fields.filter(Boolean).join(','),
+        ...(filterId ? {jql: 'filter = ' + filterId} : {})
+      }, cloud
     )
     return issues.map(issue => normalizeIssue(issue, sprint.id, sprintField))
   }

@@ -1,5 +1,5 @@
 import {DEFAULT_WEEK, canonicalBase} from './model.mjs'
-import {Jira, jiraTab, permissionFor} from './jira.mjs'
+import {Jira, jiraTab, permissionFor, removePermission} from './jira.mjs'
 import {exportTeam, importTeam} from './team-file.mjs'
 import {byId as $, el, button, hours} from './view.mjs'
 
@@ -15,6 +15,7 @@ let token = 0
 let busy = false
 let teamBase
 let pendingTeam
+let warn = () => {}
 
 function options(boards, selected) {
   const input = $('boards')
@@ -197,7 +198,7 @@ async function tryConnection() {
     const allowed = await chrome.permissions.request({origins: [origin]})
     if (myToken !== token) {
       if (allowed && (!original.base || permissionFor(original.base) !== origin)) {
-        await chrome.permissions.remove({origins: [origin]})
+        await removePermission(origin).catch(console.error)
       }
       return
     }
@@ -205,7 +206,7 @@ async function tryConnection() {
     const precedingGrant = granted
     granted = !original.base || permissionFor(original.base) !== origin ? origin : null
     if (precedingGrant && precedingGrant !== granted) {
-      await chrome.permissions.remove({origins: [precedingGrant]})
+      await removePermission(precedingGrant).catch(console.error)
     }
     const tab = await jiraTab(base, readWindowId)
     const jira = new Jira(base, tab.id)
@@ -290,7 +291,11 @@ async function save(event) {
     granted = null
     dialog.close()
     if (oldOrigin && oldOrigin !== permissionFor(base)) {
-      await chrome.permissions.remove({origins: [oldOrigin]})
+      try {
+        await removePermission(oldOrigin)
+      } catch (failure) {
+        warn('Настройки сохранены, но ' + failure.message)
+      }
     }
   } catch (failure) {
     showError(error, failure)
@@ -299,12 +304,13 @@ async function save(event) {
   }
 }
 
-export function openSettings(settings, windowId, onSave) {
+export function openSettings(settings, windowId, onSave, onWarning = () => {}) {
   original = settings
   draft = structuredClone(settings)
   teamBase = settings.base
   readWindowId = windowId
   commit = onSave
+  warn = onWarning
   connection = settings.base ? {
     base: settings.base, boards: [{id: settings.boardId, name: settings.boardName}],
     server: settings.server, cloud: settings.cloud, sprintField: settings.sprintField
@@ -332,7 +338,7 @@ $('cancel').addEventListener('click', () => { if (!busy) dialog.close() })
 dialog.addEventListener('cancel', event => { if (busy) event.preventDefault() })
 dialog.addEventListener('close', () => {
   token++
-  if (granted) chrome.permissions.remove({origins: [granted]}).catch(console.error)
+  if (granted) removePermission(granted).catch(console.error)
   granted = null
 })
 $('settings-form').addEventListener('submit', save)
