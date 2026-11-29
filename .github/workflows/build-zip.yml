@@ -1,0 +1,106 @@
+name: Build and release ZIP
+
+on:
+  push:
+    branches: ['**']
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Run Node.js tests
+        run: node --test test/*.test.mjs
+      - name: Package the extension
+        id: package
+        run: |
+          mkdir -p dist
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          git archive "$GITHUB_SHA:jira-sprint-load" | tar -xf - -C "$stage"
+
+          version=$(node --input-type=module - "$stage/manifest.json" <<'NODE'
+          import {readFileSync, writeFileSync} from 'node:fs'
+          const path = process.argv[2]
+          const manifest = JSON.parse(readFileSync(path, 'utf8'))
+          const base = manifest.version.split('.')
+          const build = Number(process.env.GITHUB_RUN_NUMBER)
+          if (base.length !== 3 || base.some(part => !/^(0|[1-9]\d*)$/.test(part) || Number(part) > 65535) ||
+              !Number.isInteger(build) || build < 1 || build > 65535) {
+            throw new Error('Cannot create a Chrome extension version from the manifest and run number')
+          }
+          manifest.version = [...base, build].join('.')
+          writeFileSync(path, JSON.stringify(manifest, null, 2) + '\n')
+          console.log(manifest.version)
+          NODE
+          )
+
+          (cd "$stage" && zip -qr "$GITHUB_WORKSPACE/dist/jira-sprint-load.zip" .)
+          unzip -tq dist/jira-sprint-load.zip
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Write release notes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          range=$GITHUB_SHA
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$GITHUB_SHA"
+          fi
+          {
+            printf 'Ветка `%s`, коммит `%s`.\n\n' "$GITHUB_REF_NAME" "$GITHUB_SHA"
+            git log --no-show-signature -n 10 --format='- %s (%h)' "$range"
+          } > dist/release-notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          asset=dist/jira-sprint-load.zip
+          if gh release view "$tag" --json targetCommitish,isDraft,assets > release.json 2>/dev/null; then
+            jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' release.json > /dev/null
+            if jq -e '.isDraft' release.json > /dev/null; then
+              gh release upload "$tag" "$asset" --clobber
+              gh release edit "$tag" --draft=false
+            else
+              jq -e '.assets | any(.name == "jira-sprint-load.zip" and .size > 0)' release.json > /dev/null
+            fi
+          else
+            gh release create "$tag" "$asset" --target "$GITHUB_SHA" \
+              --title "Jira Sprint Load $VERSION" --notes-file dist/release-notes.md
+          fi
