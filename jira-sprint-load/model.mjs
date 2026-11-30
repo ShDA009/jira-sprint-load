@@ -193,7 +193,6 @@ function isClosed(entry, sprintId) {
 export function normalizeIssue(issue, sprintId, sprintField) {
   const fields = issue.fields ?? {}
   const sprints = sprintField && Array.isArray(fields[sprintField]) ? fields[sprintField] : null
-  const closed = Array.isArray(fields.closedSprints) ? fields.closedSprints : null
   const timed = fields.timetracking ?? {}
   const user = fields.assignee
   const status = fields.status?.statusCategory?.key
@@ -212,9 +211,6 @@ export function normalizeIssue(issue, sprintId, sprintField) {
     original: validSeconds(fields.timeoriginalestimate ?? timed.originalEstimateSeconds),
     remaining: validSeconds(fields.timeestimate ?? timed.remainingEstimateSeconds),
     spent: validSeconds(timed.timeSpentSeconds ?? fields.timespent),
-    priorSprint: sprints || closed
-      ? Boolean(closed?.some(entry => String(entry?.id) !== String(sprintId)) ||
-          sprints?.some(entry => isClosed(entry, sprintId)))
-      : null
+    priorSprint: sprints ? sprints.some(entry => isClosed(entry, sprintId)) : null
   }
 }

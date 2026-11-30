@@ -292,7 +292,7 @@ export class Jira {
 
   async issues(boardId, sprint, sprintField, cloud) {
     const fields = ['summary', 'assignee', 'status', 'issuetype', 'subtasks',
-      'timeoriginalestimate', 'timeestimate', 'timespent', 'timetracking', 'closedSprints', sprintField]
+      'timeoriginalestimate', 'timeestimate', 'timespent', 'timetracking', sprintField]
     const filterId = cloud ? null : await this.boardFilter(boardId)
     const issues = await this.pages(
       (cloud ? '/rest/software' : '/rest/agile') + '/1.0/board/' + boardId + '/sprint/' + sprint.id + '/issue',
