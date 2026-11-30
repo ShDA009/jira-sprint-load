@@ -234,6 +234,30 @@ export class Jira {
     })
   }
 
+  async closedSprints(boardId) {
+    const sprints = await this.pages('/rest/agile/1.0/board/' + boardId + '/sprint', 'values', {
+      state: 'closed'
+    })
+    return sprints
+      .filter(sprint => String(sprint.state).toLowerCase() === 'closed')
+      .sort((left, right) => {
+        const leftDate = Date.parse(left.completeDate || left.endDate) || 0
+        const rightDate = Date.parse(right.completeDate || right.endDate) || 0
+        return rightDate - leftDate
+      })
+      .slice(0, 4)
+  }
+
+  async history(boardId, sprintField, cloud) {
+    const sprints = await this.closedSprints(boardId)
+    const issues = []
+    for (const sprint of sprints) {
+      const sprintIssues = await this.issues(boardId, sprint, sprintField, cloud)
+      issues.push(...sprintIssues.filter(issue => issue.done && issue.spent > 0))
+    }
+    return {sprints, issues}
+  }
+
   async verifyAccess(boardId) {
     const [user, board] = await Promise.all([
       this.get('/rest/api/2/myself'),
@@ -257,9 +281,18 @@ export class Jira {
     return filterId
   }
 
+  async boardFilterJql(boardId) {
+    const filterId = await this.boardFilter(boardId)
+    const filter = await this.get('/rest/api/2/filter/' + filterId)
+    if (typeof filter?.jql !== 'string' || !filter.jql.trim()) {
+      throw new Error('Jira не вернула JQL фильтра.')
+    }
+    return filter.jql
+  }
+
   async issues(boardId, sprint, sprintField, cloud) {
     const fields = ['summary', 'assignee', 'status', 'issuetype', 'subtasks',
-      'timeoriginalestimate', 'timeestimate', 'timetracking', 'closedSprints', sprintField]
+      'timeoriginalestimate', 'timeestimate', 'timespent', 'timetracking', 'closedSprints', sprintField]
     const filterId = cloud ? null : await this.boardFilter(boardId)
     const issues = await this.pages(
       (cloud ? '/rest/software' : '/rest/agile') + '/1.0/board/' + boardId + '/sprint/' + sprint.id + '/issue',

@@ -13,6 +13,9 @@ const task = (key, extra = {}) => ({
   key, assigneeId: 'a', done: false, subtask: false, hasSubtasks: false,
   original: 8 * 3600, remaining: 2 * 3600, priorSprint: false, ...extra
 })
+const historyIssue = (key, typeId, spent, extra = {}) => ({
+  key, typeId, done: true, subtask: false, hasSubtasks: false, spent, ...extra
+})
 
 test('applies absences, share, and the 60% factor once', () => {
   const period = periodFor(sprint, settings, new Date())
@@ -60,34 +63,35 @@ test('separates incomplete and exceptional work and keeps the full roster', () =
     task('I-9', {priorSprint: true, remaining: null}), task('I-10', {original: 0})
   ], {...settings, team: [member, {...member, id: 'b', share: 0}]})
   assert.deepEqual(result.members.map(row => [row.known, row.missing, row.items.length, row.capacity]),
-    [[18, 2, 6, 9], [0, 0, 0, 0]])
-  assert.deepEqual(result.unestimated.items.map(item => item.key), ['I-3', 'I-8'])
+    [[18, 3, 6, 9], [0, 0, 0, 0]])
+  assert.deepEqual(result.unestimated.items.map(item => item.key), ['I-3', 'I-8', 'I-10'])
   assert.equal(result.unassigned.items[0].key, 'I-6')
   assert.equal(result.outside.items[0].key, 'I-7')
 })
 
-test('active uses Remaining Estimate including zero and does not infer from worklogs', () => {
+test('active uses a positive Remaining Estimate and leaves zero unknown without history', () => {
   const active = {...sprint, state: 'active'}
   const issues = [task('I-1'), task('I-2', {remaining: null}), task('I-3', {remaining: 0}),
     task('I-4', {done: true})]
   const config = {...settings, team: [member]}
   const tracked = calculate(active, issues, config).members[0]
-  assert.deepEqual([tracked.known, tracked.missing, tracked.items.length], [2, 1, 3])
+  assert.deepEqual([tracked.known, tracked.missing, tracked.items.length], [2, 2, 3])
   const untracked = calculate(active, issues, {...config, remaining: 'untracked'}).members[0]
   assert.deepEqual([untracked.known, untracked.missing, untracked.items.length], [0, 3, 3])
 })
 
-test('future carries use Original Estimate without tracking and keep unknown history and zero', () => {
+test('future carries use positive estimates and leave zero unknown without history', () => {
   const issues = [task('I-1', {priorSprint: true, original: 5 * 3600, remaining: null}),
     task('I-2', {priorSprint: true, original: 0, remaining: 3 * 3600}),
     task('I-3', {priorSprint: true, original: null, remaining: null}),
-    task('I-4', {priorSprint: null})]
+    task('I-4', {priorSprint: null}),
+    task('I-5', {priorSprint: true, original: 4 * 3600, remaining: 0})]
   const untracked = calculate(sprint, issues, {...settings, team: [member], remaining: 'untracked'}).members[0]
   assert.deepEqual([untracked.known, untracked.missing, untracked.items.map(item => item.hours)],
-    [5, 2, [5, 0, null, null]])
+    [9, 3, [5, null, null, null, 4]])
   const tracked = calculate(sprint, issues, {...settings, team: [member]}).members[0]
   assert.deepEqual([tracked.known, tracked.missing, tracked.items.map(item => item.hours)],
-    [8, 2, [5, 3, null, null]])
+    [12, 2, [5, 3, null, null, 4]])
 })
 
 test('configurable inclusion follows where estimates are recorded', () => {
@@ -98,22 +102,80 @@ test('configurable inclusion follows where estimates are recorded', () => {
   }
 })
 
-test('normalizes Cloud and Server sprint fields and ignores logged time', () => {
+test('normalizes Cloud and Server sprint fields and own logged time', () => {
   const fields = {
     summary: 'Test', assignee: {accountId: 'a', key: 'b'}, status: {statusCategory: {key: 'done'}},
-    issuetype: {subtask: false}, subtasks: [{id: '5'}],
+    issuetype: {id: '7', subtask: false}, subtasks: [{id: '5'}],
     timetracking: {originalEstimateSeconds: 3600, timeSpentSeconds: 1200}
   }
   const cloud = normalizeIssue({key: 'I-1', fields: {...fields, customfield_7: [
     {id: 1, state: 'future'}, {id: 2, state: 'closed'}
   ]}}, 1, 'customfield_7')
   assert.deepEqual([cloud.priorSprint, cloud.assigneeId, cloud.done, cloud.hasSubtasks,
-    cloud.original, cloud.remaining], [true, 'a', true, true, 3600, null])
+    cloud.original, cloud.remaining, cloud.typeId, cloud.spent],
+  [true, 'a', true, true, 3600, null, '7', 1200])
   const dc = normalizeIssue({key: 'I-1', fields: {...fields,
     customfield_7: ['Sprint@abcd[id=2,rapidViewId=10,state=CLOSED,name=Past]']
   }}, 1, 'customfield_7')
   assert.equal(dc.priorSprint, true)
   assert.equal(normalizeIssue({key: 'I-2', fields}, 1, null).priorSprint, null)
+})
+
+test('future fallback averages positive own time by type and counts a task once', () => {
+  const history = {sprints: [{id: 11}, {id: 12}, {id: 13}, {id: 14}], issues: [
+    historyIssue('H-1', 'bug', 3 * 3600),
+    historyIssue('H-2', 'bug', 6 * 3600),
+    historyIssue('H-3', 'bug', 9 * 3600),
+    historyIssue('H-3', 'bug', 9 * 3600),
+    historyIssue('H-4', 'bug', 0),
+    historyIssue('H-5', 'story', 5 * 3600),
+    historyIssue('H-6', 'story', 7 * 3600)
+  ]}
+  const report = calculate(sprint, [
+    task('I-1', {original: null, remaining: null, typeId: 'bug'}),
+    task('I-2', {original: null, remaining: null, typeId: 'story'}),
+    task('I-3', {original: 0, typeId: 'bug'}),
+    task('I-4', {original: null, remaining: null, typeId: null})
+  ], {...settings, team: [member]}, new Date(), history)
+  assert.deepEqual(report.members[0].items.map(item => item.hours), [6, null, 6, null])
+  assert.deepEqual([report.members[0].items[0].auto.average,
+    report.members[0].items[0].auto.seconds, report.members[0].items[0].auto.count,
+    report.members[0].items[0].auto.sprints], [6 * 3600, 6 * 3600, 3, 4])
+})
+
+test('history follows the current subtask rule before averaging', () => {
+  const history = {sprints: [{id: 11}], issues: [
+    historyIssue('H-1', 'bug', 3 * 3600), historyIssue('H-2', 'bug', 6 * 3600),
+    historyIssue('H-3', 'bug', 9 * 3600), historyIssue('H-4', 'bug', 12 * 3600, {subtask: true}),
+    historyIssue('H-5', 'story', 3 * 3600, {hasSubtasks: true}),
+    historyIssue('H-6', 'story', 6 * 3600), historyIssue('H-7', 'story', 9 * 3600)
+  ]}
+  const bug = task('I-1', {original: null, typeId: 'bug'})
+  const story = task('I-2', {original: null, typeId: 'story'})
+  const hoursFor = (subtasks, type) => calculate(sprint, [type],
+    {...settings, team: [member], subtasks}, new Date(), history).members[0].items[0].hours
+  assert.equal(hoursFor('parents', bug), 6)
+  assert.equal(hoursFor('all', bug), 7.5)
+  assert.equal(hoursFor('all', story), 6)
+  assert.equal(hoursFor('leaves', story), null)
+})
+
+test('active fallback subtracts own logged time and drops an exhausted remainder', () => {
+  const history = {sprints: [{id: 11}], issues: [
+    historyIssue('H-1', 'bug', 3 * 3600), historyIssue('H-2', 'bug', 6 * 3600),
+    historyIssue('H-3', 'bug', 9 * 3600)
+  ]}
+  const active = {...sprint, state: 'active'}
+  const row = calculate(active, [
+    task('I-1', {remaining: null, typeId: 'bug', spent: 2 * 3600}),
+    task('I-2', {remaining: 0, typeId: 'bug', spent: 6 * 3600}),
+    task('I-3', {remaining: 0, typeId: 'bug', spent: 1 * 3600}),
+    task('I-4', {remaining: null, typeId: 'bug', spent: null})
+  ], {...settings, team: [member]}, new Date(), history).members[0]
+  assert.deepEqual(row.items.map(item => item.hours), [4, null, 5, 6])
+  assert.deepEqual([row.items[0].auto.average, row.items[0].auto.spent],
+    [6 * 3600, 2 * 3600])
+  assert.equal(row.items[1].auto, null)
 })
 
 test('Data Center starts a new read when adjacent pages overlap', async () => {
@@ -219,6 +281,36 @@ test('Cloud keeps the token route without a board filter request', async () => {
   assert.deepEqual(calls.map(call => call.path),
     ['/rest/software/1.0/board/17/sprint/3/issue'])
   assert.equal(calls[0].query.jql, undefined)
+})
+
+test('reads the four latest closed sprints visible on the selected board', async () => {
+  const jira = new Jira('https://jira.test', 1)
+  const calls = []
+  const closed = [
+    {id: 1, state: 'closed', originBoardId: 17, completeDate: '2026-01-01T10:00:00Z'},
+    {id: 2, state: 'closed', originBoardId: 17, completeDate: '2026-02-01T10:00:00Z'},
+    {id: 3, state: 'closed', originBoardId: 17, completeDate: '2026-03-01T10:00:00Z'},
+    {id: 4, state: 'closed', originBoardId: 17, completeDate: '2026-04-01T10:00:00Z'},
+    {id: 5, state: 'closed', originBoardId: 17, completeDate: '2026-05-01T10:00:00Z'},
+    {id: 6, state: 'closed', originBoardId: 29, completeDate: '2026-06-01T10:00:00Z'},
+    {id: 7, state: 'closed', completeDate: '2026-07-01T10:00:00Z'}
+  ]
+  jira.pages = async (path, key, query) => {
+    calls.push({path, query})
+    return closed
+  }
+  jira.issues = async (boardId, sprint) => {
+    assert.equal(boardId, 17)
+    return [
+      {key: 'H-' + sprint.id, done: true, typeId: '7', spent: 3600},
+      {key: 'OPEN-' + sprint.id, done: false, typeId: '7', spent: 7200},
+      {key: 'ZERO-' + sprint.id, done: true, typeId: '7', spent: 0}
+    ]
+  }
+  const history = await jira.history(17, 'customfield_7', true)
+  assert.deepEqual(history.sprints.map(sprint => sprint.id), [7, 6, 5, 4])
+  assert.deepEqual(history.issues.map(issue => issue.key), ['H-7', 'H-6', 'H-5', 'H-4'])
+  assert.deepEqual(calls.map(call => call.query.state), ['closed'])
 })
 
 test('inspect does not make the unused myself request', async () => {

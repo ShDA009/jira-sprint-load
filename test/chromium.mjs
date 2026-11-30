@@ -13,31 +13,49 @@ const extension = join(temp, 'extension')
 const profile = join(temp, 'profile')
 const requests = []
 let unavailable = false
+let historyUnavailable = false
 let assignee = 'anna'
 let estimate = 4
 let done = false
 let moved = false
+let autoIssue = false
 let transitionPage
+let blockedFilter
+let blockedActiveIssues
 const users = [
   {accountId: 'anna', displayName: 'Анна'},
   {accountId: 'max', displayName: 'Максим'}
 ]
 const boardPath = '/rest/agile/1.0/board/17'
+const otherFilterPath = '/rest/api/2/filter/102'
+const boardJql = 'project = FIX ORDER BY Rank ASC'
 const issuePath = '/rest/software/1.0/board/17/sprint/'
 const sprints = [
   {id: 1, state: 'active', name: 'Pilot A', startDate: '2025-01-01T09:00:00Z', endDate: '2025-01-07T17:00:00Z'},
   {id: 2, state: 'future', name: 'Pilot B', startDate: '2026-12-07T09:00:00Z', endDate: '2026-12-11T17:00:00Z'}
 ]
+const closedSprints = [
+  {id: 10, state: 'closed', originBoardId: 29, name: 'Past A', startDate: '2026-10-01T09:00:00Z',
+    endDate: '2026-10-05T17:00:00Z', completeDate: '2026-10-05T18:00:00Z'},
+  {id: 11, state: 'closed', originBoardId: 29, name: 'Past B', startDate: '2026-10-08T09:00:00Z',
+    endDate: '2026-10-12T17:00:00Z', completeDate: '2026-10-12T18:00:00Z'}
+]
 
-const issue = (id, account, remaining, extra = {}) => ({
-  id, key: 'FIX-' + id, fields: {
-    summary: 'Задача ' + id, assignee: users.find(user => user.accountId === account) ?? null,
-    timeoriginalestimate: remaining === null ? null : 6 * 3600,
-    timeestimate: remaining === null ? null : remaining * 3600,
-    status: {statusCategory: {key: 'indeterminate'}}, issuetype: {subtask: false}, subtasks: [],
-    customfield_7: [{id: 1, state: 'active'}], ...extra
+const issue = (id, account, remaining, extra = {}) => {
+  const {typeId = '2', spent = 0, ...fields} = extra
+  return {
+    id, key: 'FIX-' + id, fields: {
+      summary: 'Задача ' + id, assignee: users.find(user => user.accountId === account) ?? null,
+      timeoriginalestimate: remaining === null ? null : 6 * 3600,
+      timeestimate: remaining === null ? null : remaining * 3600,
+      status: {statusCategory: {key: 'indeterminate'}}, issuetype: {id: typeId, subtask: false},
+      subtasks: [], timetracking: {timeSpentSeconds: spent},
+      customfield_7: [{id: 1, state: 'active'}], ...fields
+    }
   }
-})
+}
+const historyIssue = (id, spent) => issue(id, 'anna', null, {typeId: '1', spent,
+  status: {statusCategory: {key: 'done'}}})
 
 function response(url, method, postData, headers) {
   if (url.pathname === '/jira/software/boards/17') {
@@ -46,6 +64,8 @@ function response(url, method, postData, headers) {
   if (url.pathname === '/favicon.ico') return {status: 204}
   requests.push({url: url.href, method})
   if (unavailable) return {status: 503}
+  if (historyUnavailable && url.pathname === boardPath + '/sprint' &&
+      url.searchParams.get('state') === 'closed') return {status: 503}
   if (url.pathname === '/rest/api/2/issue/FIX-1' && method === 'PUT') {
     const update = JSON.parse(postData)
     assignee = update.assignee ?? assignee
@@ -68,19 +88,32 @@ function response(url, method, postData, headers) {
     case '/rest/api/2/myself': return {value: users[0]}
     case '/rest/api/2/field': return {value: [{id: 'customfield_7',
       schema: {custom: 'com.pyxis.greenhopper.jira:gh-sprint'}}]}
-    case '/rest/agile/1.0/board': return list('values', [{id: 17, name: 'Pilot Board'}])
+    case '/rest/agile/1.0/board': return list('values', [
+      {id: 17, name: 'Pilot Board'}, {id: 18, name: 'Other Board'}
+    ])
     case boardPath: return {value: {id: 17, name: 'Pilot Board'}}
-    case boardPath + '/sprint': return list('values', sprints)
+    case boardPath + '/configuration': return {value: {id: 17, filter: {id: 101}}}
+    case '/rest/agile/1.0/board/18/configuration': return {value: {id: 18, filter: {id: 102}}}
+    case '/rest/api/2/filter/101': return {value: {id: '101', jql: boardJql}}
+    case otherFilterPath: return {status: 403}
+    case boardPath + '/sprint': return list('values',
+      (url.searchParams.get('state') ?? '').includes('closed') ? closedSprints : sprints)
     case issuePath + '1/issue': return issueList([
       ...(moved ? [] : [issue('1', assignee, estimate, done
         ? {status: {statusCategory: {key: 'done'}}} : {})]),
       issue('2', 'anna', null), issue('3', null, 2),
+      ...(autoIssue ? [issue('6', 'anna', 0, {typeId: '1', spent: 2 * 3600,
+        timeoriginalestimate: null})] : []),
       issue('4', 'max', 100, {status: {statusCategory: {key: 'done'}}})
     ])
     case issuePath + '2/issue': return issueList([
       issue('5', 'max', 1, {customfield_7: [{id: 2, state: 'future'}]}),
       ...(moved ? [issue('1', assignee, estimate, {customfield_7: [{id: 2, state: 'future'}]})] : [])
     ])
+    case issuePath + '10/issue': return issueList([
+      historyIssue('101', 3 * 3600), historyIssue('102', 6 * 3600)
+    ])
+    case issuePath + '11/issue': return issueList([historyIssue('103', 9 * 3600)])
     case '/rest/api/2/user/search': return {value: users}
     default: throw new Error('Неожиданный запрос: ' + url)
   }
@@ -180,6 +213,8 @@ function startChrome() {
     }
     const staticFile = url.pathname.startsWith('/_panel/') ? await panelFile(url.pathname) : null
     let result = staticFile ?? response(url, request.method, request.postData, request.headers)
+    if (url.pathname === otherFilterPath) await blockedFilter
+    if (url.pathname === issuePath + '1/issue') await blockedActiveIssues
     if (transitionPage && url.pathname === issuePath + '2/issue' &&
         url.searchParams.get('nextPageToken') === '1') {
       if (await transitionPage) result = {status: 503}
@@ -279,16 +314,50 @@ try {
   await input(panel, '#jira-base', base)
   await click(panel, '#connect')
   await until(() => hasText(panel, '#connection', 'Cloud · test'), 'REST and Jira session')
+  await input(panel, '#boards', 18, 'change')
+  await until(() => hasText(panel, '#board-filter-status', 'Фильтр доски недоступен'), 'inaccessible filter')
+  assert.equal(await panel.eval('document.querySelector("#save").disabled'), false)
+  const otherFilterReads = () => requests.filter(({url}) => new URL(url).pathname === otherFilterPath).length
+  const before = otherFilterReads()
+  const {promise, resolve} = Promise.withResolvers()
+  blockedFilter = promise
+  await input(panel, '#boards', '', 'change')
+  await input(panel, '#boards', 18, 'change')
+  await until(() => otherFilterReads() > before, 'pending filter for previous board')
   await input(panel, '#boards', 17, 'change')
+  await until(() => panel.eval(`(() => {
+    const jql = document.querySelector('#board-jql')
+    return jql?.readOnly && jql.value === ${JSON.stringify(boardJql)} && jql.getClientRects().length
+  })()`), 'visible read-only board JQL')
+  resolve()
+  blockedFilter = undefined
   await click(panel, '#sample')
   await until(() => hasText(panel, '#sample-result', 'Remaining Estimate: 2'), 'field diagnostics')
+  assert.equal(await panel.eval('document.querySelector("#board-jql").value'), boardJql)
+  assert.equal(await panel.eval('document.querySelector("#board-filter-status").textContent'), '')
   await input(panel, '#subtasks', 'parents')
   await input(panel, '#zone', 'UTC')
   await input(panel, '#user-query', 'Анна')
   await click(panel, '#find-user')
   await until(() => hasText(panel, '#user-results', 'Максим'), 'user search')
   await click(panel, '#user-results button:first-child')
+  await click(panel, '#save')
+  await until(() => hasText(panel, '#save-status', 'Настройки сохранены'), 'first member saved')
+  assert.equal(await panel.eval('document.querySelector("#editor").open'), true)
+  assert.equal(await panel.eval('document.activeElement.id'), 'user-query')
+  assert.equal(await panel.eval('document.querySelector("#user-query").value'), '')
+  assert.equal(await panel.eval('document.querySelector("#user-results").children.length'), 0)
+  const savedTeam = () => panel.eval(`chrome.storage.local.get(['settings']).then(({settings}) =>
+    settings.team.map(member => member.id))`)
+  assert.deepEqual(await savedTeam(), ['anna'])
+  await input(panel, '#user-query', 'Максим')
+  await click(panel, '#find-user')
+  await until(() => hasText(panel, '#user-results', 'Максим'), 'second user search')
   await click(panel, '#user-results button:first-child')
+  await click(panel, '#save')
+  await until(async () => (await savedTeam()).includes('max'), 'second member saved')
+  assert.deepEqual(await savedTeam(), ['anna', 'max'])
+  assert.equal(await panel.eval('document.querySelector("#editor").open'), true)
   const exportedTeam = await panel.eval(`(async () => {
     const originalClick = HTMLAnchorElement.prototype.click
     let download
@@ -325,6 +394,8 @@ try {
   await until(() => hasText(panel, '#team-transfer-status', 'В файле участников: 2'), 'round-trip preview')
   await click(panel, '#team-import-apply')
   await click(panel, '#save')
+  await until(() => hasText(panel, '#save-status', 'Настройки сохранены'), 'import saved')
+  await click(panel, '#cancel')
   await until(() => hasText(panel, '#status', 'Актуально'), 'first load')
   await until(() => jira.eval('window[Symbol.for("jira-sprint-capacity:updated")]'), 'Jira save observer')
   assert.ok(await hasText(panel, '[data-id="anna"]', 'Перегруз 4 ч'))
@@ -363,8 +434,43 @@ try {
   await until(async () => await hasText(panel, '#status', 'Актуально') &&
     await hasText(panel, '[data-id="max"]', 'Перегруз 5 ч'), 'back to active sprint')
 
+  const closedReads = () => requests.filter(({url}) =>
+    new URL(url).searchParams.get('state') === 'closed').length
+  assert.ok(closedReads() > 0)
+  autoIssue = true
+  await click(panel, '#refresh')
+  await until(() => panel.eval('!!document.querySelector(".auto-marker")'), 'automatic estimate marker')
+  assert.ok(await hasText(panel, '[data-id="anna"]', '4 ч'))
+  const autoHint = await panel.eval('document.querySelector(".auto-marker").getAttribute("aria-label")')
+  assert.match(autoHint, /Автооценка остатка: 4 ч/)
+  assert.match(autoHint, /Среднее по 3 задачам этого типа за 2 закрытых спринта: 6 ч/)
+  assert.match(autoHint, /Уже списано: 2 ч/)
+  await click(panel, '[data-id="anna"] > summary')
+  await panel.eval('document.querySelector(\'[data-id="anna"] .auto-marker\').focus()')
+  assert.equal(await panel.eval(
+    `(() => {
+      const tip = document.activeElement.querySelector('.auto-tip')
+      if (!tip || getComputedStyle(tip).display === 'none') return false
+      const bounds = tip.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= window.innerWidth
+    })()`), true)
+  autoIssue = false
+  await click(panel, '#refresh')
+  await until(() => panel.eval('!document.querySelector(".auto-marker")'), 'automatic marker removed')
+
   const remote = Date.now()
   estimate = 7
+  const statusBeforePoll = await panel.eval('document.querySelector("#status").textContent')
+  const readsBeforePoll = activeReads()
+  const {promise: pollingResponse, resolve: releasePoll} = Promise.withResolvers()
+  blockedActiveIssues = pollingResponse
+  try {
+    await until(() => activeReads() > readsBeforePoll, 'background refresh started', 20_000)
+    assert.equal(await panel.eval('document.querySelector("#status").textContent'), statusBeforePoll)
+  } finally {
+    blockedActiveIssues = undefined
+    releasePoll()
+  }
   await until(() => hasText(panel, '[data-id="max"]', 'Перегруз 7 ч'), 'external change', 20_000)
   console.log('External change updated in ' + (Date.now() - remote) + ' ms')
 
@@ -378,6 +484,8 @@ try {
   await input(panel, '#sprint', 2, 'change')
   await until(() => hasText(panel, '[data-id="max"]', '6 ч / 24 ч'), 'future Original Estimate')
   await click(panel, '#settings')
+  await until(async () => (await panel.eval('document.querySelector("#board-jql")?.value')) === boardJql,
+    'filter for the saved board')
   assert.equal(await panel.eval('document.querySelectorAll("#editor input[type=date]").length'), 0)
   await panel.eval('document.querySelectorAll(".team-card").forEach(card => { card.open = true })')
   assert.equal(await panel.eval(`document.querySelectorAll('.team-card input[placeholder="По графику"]').length`), 0)
@@ -385,6 +493,7 @@ try {
   await click(panel, '#save')
   await until(() => hasText(panel, '[data-id="max"]', 'Перегруз 6 ч'), 'zero participation')
   await until(() => hasText(panel, '#status', 'Актуально'), 'saved team availability')
+  await click(panel, '#cancel')
   await panel.eval(`(async () => {
     const {settings} = await chrome.storage.local.get(['settings'])
     settings.team.find(member => member.id === 'anna').overrides = {2: {kind: 'total', hours: 10}}
@@ -392,13 +501,39 @@ try {
     await chrome.storage.local.set({settings})
   })()`)
 
+  const closedBeforeRestart = closedReads()
   await browser.stop()
   browser = startChrome()
   ;({panel} = await open(browser, id))
   await until(() => hasText(panel, '#status', 'Актуально'), 'browser restart')
+  assert.equal(closedReads(), closedBeforeRestart)
   assert.ok(await hasText(panel, '#board-name', 'Pilot Board'))
   assert.ok(await hasText(panel, '[data-id="max"]', 'Перегруз 6 ч'))
   assert.ok(await hasText(panel, '[data-id="anna"]', 'Задач: 0'))
+
+  const expiredAt = await panel.eval(`(async () => {
+    const {history} = await chrome.storage.local.get(['history'])
+    history.fetchedAt = Date.now() - 86_400_000
+    await chrome.storage.local.set({history})
+    return history.fetchedAt
+  })()`)
+  historyUnavailable = true
+  await browser.stop()
+  browser = startChrome()
+  ;({panel} = await open(browser, id))
+  await until(() => hasText(panel, '#notice', 'История оценок устарела'), 'stale history in panel')
+  await until(() => hasText(panel, '#status', 'Актуально'), 'sprint updates despite history error')
+  const historyTimestamp = () => panel.eval(
+    "chrome.storage.local.get(['history']).then(({history}) => history.fetchedAt)")
+  assert.equal(await historyTimestamp(), expiredAt)
+  assert.ok(closedReads() > closedBeforeRestart)
+
+  historyUnavailable = false
+  await browser.stop()
+  browser = startChrome()
+  ;({panel} = await open(browser, id))
+  await until(async () => (await historyTimestamp()) > expiredAt, 'history refresh on reopening')
+  assert.ok(!(await hasText(panel, '#notice', 'История оценок устарела')))
 
   await panel.eval('Date.now = () => Date.parse("2026-12-07T13:00:00Z")')
   sprints[1].state = 'active'

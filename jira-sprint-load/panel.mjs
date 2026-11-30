@@ -6,6 +6,8 @@ import {byId as $, renderRows} from './view.mjs'
 const POLL_MS = 15_000
 const SAVE_DELAY_MS = 400
 const MAX_CACHE = 5
+const HISTORY_MS = 86_400_000
+const HISTORY_VERSION = 1
 const formatTime = new Intl.DateTimeFormat('ru', {dateStyle: 'short', timeStyle: 'medium'})
 const STORAGE_LOCK = 'jira-sprint-load:storage'
 
@@ -14,6 +16,9 @@ let windowId
 let selected = ''
 let sprints = []
 let cache = []
+let history = null
+let historyError = ''
+let historyRequest = 0
 let sourceTabId
 let signalTimer
 let timer
@@ -28,10 +33,28 @@ function sameBoard(left, right) {
   return Boolean(left && left.base === right.base && String(left.boardId) === String(right.boardId))
 }
 
+function settingsJson(settings) {
+  return JSON.stringify(settings, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+  })
+}
+
 export function savedSnapshot(last, config) {
   if (!sameBoard(last, config) ||
       !Array.isArray(last.cache) || !Array.isArray(last.sprints)) return null
   return {cache: last.cache, sprints: last.sprints, selected: String(last.selected ?? '')}
+}
+
+export function historyFresh(fetchedAt, now = Date.now()) {
+  return Number.isFinite(fetchedAt) && fetchedAt <= now && now - fetchedAt < HISTORY_MS
+}
+
+export function savedHistory(last, config) {
+  if (!sameBoard(last, config) || last.version !== HISTORY_VERSION || !Array.isArray(last.sprints) ||
+      !Array.isArray(last.issues) || !Number.isFinite(last.fetchedAt)) return null
+  return {version: last.version, base: last.base, boardId: last.boardId, sprints: last.sprints,
+    issues: last.issues, fetchedAt: last.fetchedAt}
 }
 
 export function storeSnapshot(config, lastRead, isCurrent) {
@@ -43,19 +66,52 @@ export function storeSnapshot(config, lastRead, isCurrent) {
   })
 }
 
+export function storeHistory(config, value, isCurrent) {
+  return navigator.locks.request(STORAGE_LOCK, async () => {
+    const stored = await chrome.storage.local.get(['settings'])
+    if (!isCurrent() || !sameBoard(stored.settings, config)) return false
+    await chrome.storage.local.set({history: value})
+    return true
+  })
+}
+
+export function refreshBoardHistory(config, read, isCurrent) {
+  const lock = STORAGE_LOCK + ':history:' + JSON.stringify([config.base, String(config.boardId)])
+  return navigator.locks.request(lock, async () => {
+    const stored = await chrome.storage.local.get(['settings', 'history'])
+    if (!isCurrent() || !sameBoard(stored.settings, config)) return null
+    const cached = savedHistory(stored.history, config)
+    if (cached && historyFresh(cached.fetchedAt)) return cached
+
+    const fetched = await read()
+    if (!fetched || !isCurrent()) return null
+    const value = {...fetched, version: HISTORY_VERSION, base: config.base,
+      boardId: config.boardId, fetchedAt: Date.now()}
+    try {
+      return await storeHistory(config, value, isCurrent) ? value : null
+    } catch {
+      return value
+    }
+  })
+}
+
 export function storeSettings(opened, updated) {
   return navigator.locks.request(STORAGE_LOCK, async () => {
     const stored = await chrome.storage.local.get(['settings'])
-    if (JSON.stringify(stored.settings ?? defaultSettings()) !== JSON.stringify(opened)) {
+    if (settingsJson(stored.settings ?? defaultSettings()) !== settingsJson(opened)) {
       throw new Error('Настройки изменились в другом окне. Откройте их заново.')
     }
     await chrome.storage.local.set(sameBoard(opened, updated)
-      ? {settings: updated} : {settings: updated, lastRead: null})
+      ? {settings: updated} : {settings: updated, lastRead: null, history: null})
   })
 }
 
 function snapshot() {
   return cache.find(item => item.id === selected)
+}
+
+function historyFor(config) {
+  return sameBoard(history, config) ? history : null
 }
 
 function showWarning(message) {
@@ -98,13 +154,19 @@ function render() {
 
   const {sprint, issues, at} = record
   const active = sprint.state === 'active'
-  const report = calculate(sprint, issues, settings, new Date(at))
+  const savedHistory = historyFor(settings)
+  const report = calculate(sprint, issues, settings, new Date(at), savedHistory)
   $('hours-heading').textContent = active ? 'Осталось работы / доступно' : 'Назначено / доступно'
   const notices = []
   if (!report.hasPeriod) notices.push('В Jira нет корректных дат спринта. Ёмкость появится, когда в спринте будут заданы даты начала и окончания.')
   if (!settings.team.length) notices.push('Добавьте участников в настройках.')
   if (active && settings.remaining === 'untracked') {
-    notices.push('Команда не поддерживает Remaining Estimate. Остаток работы неизвестен.')
+    notices.push('Команда не ведёт Remaining Estimate. При наличии истории остаток оценивается автоматически.')
+  }
+  if (savedHistory && historyError) {
+    notices.push('История оценок устарела. Повторим загрузку при следующем открытии панели.')
+  } else if (!savedHistory && historyError) {
+    notices.push('История оценок недоступна. ' + historyError)
   }
   if (report.unestimated.items.length) {
     notices.push('Часы по задачам без оценки не вошли в итог.')
@@ -158,7 +220,6 @@ async function refresh() {
 async function load(expectedRevision) {
   const config = settings
   const isCurrent = () => revision === expectedRevision
-  showUpdating()
   try {
     const tab = await jiraTab(config.base, windowId, sourceTabId)
     if (!isCurrent()) return
@@ -207,9 +268,28 @@ async function load(expectedRevision) {
   }
 }
 
+async function loadHistory(config) {
+  const request = historyRequest
+  const isCurrent = () => request === historyRequest && sameBoard(settings, config)
+  try {
+    const value = await refreshBoardHistory(config, async () => {
+      const tab = await jiraTab(config.base, windowId, sourceTabId)
+      if (!isCurrent()) return null
+      return new Jira(config.base, tab.id).history(config.boardId, config.sprintField, config.cloud)
+    }, isCurrent)
+    if (!isCurrent() || !value) return
+    history = value
+    historyError = ''
+  } catch (error) {
+    if (!isCurrent()) return
+    historyError = error.message
+  }
+  render()
+}
+
 function installListeners() {
   function applyStoredSettings(updated) {
-    if (!updated || JSON.stringify(updated) === JSON.stringify(settings)) return
+    if (!updated || settingsJson(updated) === settingsJson(settings)) return
     const boardChanged = !sameBoard(settings, updated)
     settings = updated
     revision++
@@ -218,13 +298,19 @@ function installListeners() {
       cache = []
       sprints = []
       selected = ''
+      history = null
+      historyError = ''
+      historyRequest++
       sourceTabId = undefined
       retryAt = 0
       showWarning('')
     }
     render()
     if (settings.boardId) {
-      showUpdating()
+      if (boardChanged) {
+        showUpdating()
+        loadHistory(settings).catch(console.error)
+      }
       requestRefresh()
     } else {
       applyStatus('')
@@ -233,8 +319,7 @@ function installListeners() {
 
   function settingsDialog() {
     if (!ready) return
-    const opened = settings
-    openSettings(opened, windowId, async updated => {
+    openSettings(settings, windowId, async (updated, opened) => {
       showWarning('')
       saving = true
       queued = false
@@ -282,7 +367,7 @@ function installListeners() {
 async function init() {
   windowId = (await chrome.windows.getCurrent()).id
   await navigator.locks.request(STORAGE_LOCK, async () => {
-    const persisted = await chrome.storage.local.get(['settings', 'lastRead'])
+    const persisted = await chrome.storage.local.get(['settings', 'lastRead', 'history'])
     settings = persisted.settings ?? settings
     const restored = savedSnapshot(persisted.lastRead, settings)
     if (restored) {
@@ -290,12 +375,16 @@ async function init() {
       sprints = restored.sprints
       selected = restored.selected
     }
+    history = savedHistory(persisted.history, settings)
     ready = true
     installListeners()
   })
   render()
   if (settings.boardId) {
-    showUpdating()
+    const record = snapshot()
+    if (record) applyStatus('Актуально на ' + formatTime.format(record.at))
+    else showUpdating()
+    loadHistory(settings).catch(console.error)
     requestRefresh()
   }
 }

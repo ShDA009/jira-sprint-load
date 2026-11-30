@@ -12,6 +12,7 @@ let commit
 let connection
 let granted
 let token = 0
+let filterRequest = 0
 let busy = false
 let teamBase
 let pendingTeam
@@ -23,6 +24,35 @@ function options(boards, selected) {
   for (const board of boards) input.add(new Option(board.name, board.id))
   input.value = selected ?? ''
   $('sample').disabled = !input.value
+  refreshBoardFilter()
+}
+
+async function refreshBoardFilter() {
+  const request = ++filterRequest
+  const boardId = $('boards').value
+  const status = $('board-filter-status')
+  const preview = $('board-filter')
+  const field = $('board-jql')
+  preview.hidden = true
+  field.value = ''
+  report(status, '')
+  if (!boardId || !connection) return
+
+  const {base} = connection
+  report(status, 'Загружаем фильтр доски…')
+  try {
+    const tab = await jiraTab(base, readWindowId)
+    if (request !== filterRequest || !dialog.open) return
+    const jql = await new Jira(base, tab.id).boardFilterJql(boardId)
+    if (request !== filterRequest || !dialog.open) return
+    field.value = jql
+    preview.hidden = false
+    report(status, '')
+  } catch {
+    if (request === filterRequest && dialog.open) {
+      report(status, 'Фильтр доски недоступен.')
+    }
+  }
 }
 
 function field(text, type, value, update, constraints = {}) {
@@ -266,6 +296,7 @@ async function save(event) {
   if (busy) return
   const error = $('save-error')
   error.hidden = true
+  report($('save-status'), '')
   try {
     const base = canonicalBase($('jira-base').value)
     if (connection?.base !== base) throw new Error('Проверьте подключение перед сохранением.')
@@ -277,19 +308,23 @@ async function save(event) {
     }
     const board = connection.boards.find(item => String(item.id) === $('boards').value)
     if (!board) throw new Error('Выберите Scrum-доску.')
-    delete draft.periods
-    for (const member of draft.team) delete member.overrides
     const oldOrigin = original.base && permissionFor(original.base)
     setBusy(true)
     const updated = {
-      ...draft, base, boardId: board.id, boardName: board.name,
+      ...structuredClone(draft), base, boardId: board.id, boardName: board.name,
       server: connection.server, cloud: connection.cloud, sprintField: connection.sprintField ?? null,
       factor: $('factor').valueAsNumber, zone: $('zone').value.trim(), start: $('start').value,
       subtasks: $('subtasks').value, remaining: $('remaining').value
     }
-    await commit(updated)
+    delete updated.periods
+    for (const member of updated.team) delete member.overrides
+    await commit(updated, original)
+    original = updated
     granted = null
-    dialog.close()
+    $('user-query').value = ''
+    $('user-results').replaceChildren()
+    report($('save-status'), 'Настройки сохранены.')
+    $('user-query').focus()
     if (oldOrigin && oldOrigin !== permissionFor(base)) {
       try {
         await removePermission(oldOrigin)
@@ -329,6 +364,7 @@ export function openSettings(settings, windowId, onSave, onWarning = () => {}) {
   report($('sample-result'), '')
   clearTeamTransfer()
   $('save-error').hidden = true
+  report($('save-status'), '')
   options(connection?.boards ?? [], settings.boardId)
   setBusy(false)
   dialog.showModal()
@@ -366,6 +402,7 @@ $('jira-base').addEventListener('input', () => {
 $('boards').addEventListener('change', () => {
   $('sample').disabled = !$('boards').value
   report($('sample-result'), '')
+  refreshBoardFilter()
 })
 $('sample').addEventListener('click', () => withJira($('sample-result'), async jira => {
   const boardId = $('boards').value

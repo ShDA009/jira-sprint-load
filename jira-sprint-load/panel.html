@@ -58,6 +58,11 @@
         <p id="connection" class="status" role="status"></p>
         <label for="boards">Scrum-доска</label>
         <select id="boards" required></select>
+        <p id="board-filter-status" class="status" role="status"></p>
+        <div id="board-filter" hidden>
+          <label for="board-jql">Фильтр доски (JQL)</label>
+          <textarea id="board-jql" rows="3" readonly></textarea>
+        </div>
         <button type="button" id="sample" class="quiet" disabled>Проверить поля и подзадачи</button>
         <p id="sample-result" class="status" role="status"></p>
       </section>
@@ -103,6 +108,7 @@
         <div id="team-edit" class="stack"></div>
       </section>
       <footer class="dialog-footer">
+        <p id="save-status" class="status" role="status"></p>
         <p id="save-error" class="status error" role="alert" hidden></p>
         <button id="save" type="submit">Сохранить настройки</button>
       </footer>
