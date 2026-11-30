@@ -150,7 +150,7 @@ details[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; 
 }
 .row-stats, .task-meta { color: var(--sub); font-size: .875rem; }
 .row-stats { justify-content: space-between; margin-top: 6px; }
-.row-heading > .over, .row-stats > .over { color: var(--alert); }
+.row-heading > .over, .row-stats > .over, .row-heading .zero-load { color: var(--alert); }
 meter {
   appearance: none;
   display: block;

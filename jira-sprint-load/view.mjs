@@ -70,9 +70,13 @@ function memberSummary(summary, row, active) {
   const stats = el('div', null, 'row-stats')
   const delta = row.capacity === null ? null : row.capacity - row.known
   const over = delta !== null && delta < -1e-9
-  const compare = row.capacity === null ? hours(row.known) + ' / —' :
-    hours(row.known) + ' / ' + hours(row.capacity)
-  heading.append(el('strong', row.member.name), el('span', compare, over ? 'over' : ''))
+  const workload = hours(row.known)
+  const capacity = row.capacity === null ? '—' : hours(row.capacity)
+  const compare = workload + ' / ' + capacity
+  const total = el('span', null, over ? 'over' : '')
+  total.append(row.known === 0 ? el('span', workload, 'zero-load') : workload,
+    ' / ' + capacity)
+  heading.append(el('strong', row.member.name), total)
   const balance = delta === null ? 'Ёмкость не определена' :
     over ? 'Перегруз ' + hours(-delta) :
     row.missing ? (delta > 1e-9 ? 'Запас до ' + hours(delta) + ' (предварительно)' : 'Предварительный запас 0 ч') :

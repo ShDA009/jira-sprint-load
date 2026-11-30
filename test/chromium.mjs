@@ -398,9 +398,18 @@ try {
   await click(panel, '#cancel')
   await until(() => hasText(panel, '#status', 'Актуально'), 'first load')
   await until(() => jira.eval('window[Symbol.for("jira-sprint-capacity:updated")]'), 'Jira save observer')
+  const zeroLoadIsRed = (member, overloadedMember) => panel.eval(`(() => {
+    const total = document.querySelector('[data-id=${member}] .row-heading > span')
+    const zero = total.firstElementChild
+    const overload = document.querySelector('[data-id=${overloadedMember}] .row-heading > span')
+    return zero?.textContent === '0 ч' &&
+      getComputedStyle(zero).color === getComputedStyle(overload).color &&
+      getComputedStyle(zero).color !== getComputedStyle(total).color
+  })()`)
   assert.ok(await hasText(panel, '[data-id="anna"]', 'Перегруз 4 ч'))
   assert.ok(await hasText(panel, '[data-id="anna"]', 'Оценены не все задачи'))
   assert.ok(await hasText(panel, '[data-id="max"]', 'Незавершённых: 0'))
+  assert.equal(await zeroLoadIsRed('max', 'anna'), true)
   assert.equal(await panel.eval('!!document.querySelector("[data-id=anna] meter")'), false)
   assert.ok(await hasText(panel, '[data-id="unassigned"]', '· 1'))
   assert.equal(await panel.eval('document.querySelector("[data-id=anna] a").href'), base + '/browse/FIX-1')
@@ -411,6 +420,7 @@ try {
   await until(() => hasText(panel, '[data-id="max"]', 'Перегруз 5 ч'), 'local save', 5000)
   console.log('Local save updated in ' + (Date.now() - start) + ' ms')
   assert.ok(await hasText(panel, '[data-id="anna"]', 'Незавершённых: 1'))
+  assert.equal(await zeroLoadIsRed('anna', 'max'), true)
 
   async function saveWithXhr(fields) {
     await jira.eval(`new Promise(resolve => {

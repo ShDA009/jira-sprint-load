@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Загрузка спринта Jira",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Часы команды на Scrum-доске Jira",
   "minimum_chrome_version": "116",
   "permissions": ["sidePanel", "storage", "scripting"],
