@@ -443,6 +443,7 @@ try {
   await input(panel, '#sprint', 1, 'change')
   await until(async () => await hasText(panel, '#status', 'Актуально') &&
     await hasText(panel, '[data-id="max"]', 'Перегруз 5 ч'), 'back to active sprint')
+  await until(() => hasText(panel, '#hours-heading', 'В работе / до конца спринта'), 'hours heading')
 
   const closedReads = () => requests.filter(({url}) =>
     new URL(url).searchParams.get('state') === 'closed').length
@@ -582,7 +583,7 @@ try {
   publishPage(false)
   await until(() => hasText(panel, '#status', 'Актуально'), 'successful transition')
   assert.ok(await hasText(panel, '#sprint option:checked', 'активный'))
-  assert.ok(await hasText(panel, '#hours-heading', 'Осталось работы'))
+  assert.ok(await hasText(panel, '#hours-heading', 'В работе / до конца спринта'))
   assert.ok(await hasText(panel, '[data-id="max"]', '8 ч / 0 ч'))
   assert.ok(await hasText(panel, '[data-id="anna"]', '0 ч / 21,6 ч'))
 

@@ -156,7 +156,7 @@ function render() {
   const active = sprint.state === 'active'
   const savedHistory = historyFor(settings)
   const report = calculate(sprint, issues, settings, new Date(at), savedHistory)
-  $('hours-heading').textContent = active ? 'Осталось работы / доступно' : 'Назначено / доступно'
+  $('hours-heading').textContent = active ? 'В работе / до конца спринта' : 'Назначено / до конца спринта'
   const notices = []
   if (!report.hasPeriod) notices.push('В Jira нет корректных дат спринта. Ёмкость появится, когда в спринте будут заданы даты начала и окончания.')
   if (!settings.team.length) notices.push('Добавьте участников в настройках.')
